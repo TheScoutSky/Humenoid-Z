@@ -108,9 +108,9 @@ Besuchte 3×3-Bereiche werden fünf Minuten niedriger bewertet. Volles Inventar 
 die Auswahl des betreffenden Gegenstands; erfolgreiche Transfers behalten die Identität
 des echten Items bei.
 
-Grenzen: lokale Planung bis zehn Felder auf derselben Etage, keine globale Haus- oder
-Stadtplanung und kein garantiertes Routing über Treppen. Bandits führt die Bewegungen
-weiterhin aus. 109 Mock-Tests bestanden; eine In-game-Abnahme steht aus.
+Grenzen: Routen bis 48 Felder (A*, über bis zu zwei Etagen, mit Bogen um gemerkte
+Gefahrenzonen), keine Stadtplanung. Bandits führt die Bewegungen weiterhin aus.
+153 Mock-Tests bestanden; eine In-game-Abnahme steht aus.
 
 ## Implementierter Stand
 
@@ -134,6 +134,12 @@ weiterhin aus. 109 Mock-Tests bestanden; eine In-game-Abnahme steht aus.
 - Vertrauens-/Versorgungsansprache und regelbasierte NPC-Unterhaltungen mit Cooldowns.
 - Freitextfenster, strukturierte Gemini-Vorschläge mit semantischen Ereignissen, lokale
   Validierung und feste Antworten bei API-Ausfällen.
+- Eigenständiges Gehirn ohne LLM: gewichtete Bedürfnisse, Tagesform und ein Tagesplan mit
+  Zielen und Energie-Budget („Mir geht's schlecht, aber ich habe Hunger, also gehe ich trotzdem“),
+  Ortsgedächtnis für Vorräte, Wasserquellen, Zuhause und Gefahrenzonen. Das LLM ordnet den
+  Tagesplan einmal pro Tag, entscheidet nur knappe Fälle und kennt im Gespräch Tagesform und
+  Plan; Ratschläge des Spielers können den Plan ändern
+  ([§2.10–2.11](docs/behavior-system/NPC-Behavior.md)).
 - Priorisierte Aufgaben mit Abhängigkeiten, Folgen, Warten, Abholen/Zustellen eines
   vorhandenen Gegenstands, Positionswechsel, Bewachen, Patrouille, Aufheben, Übergeben,
   Ausruhen, Abbruch/Ersetzen, Gefahrpause und begrenzte Stillstandsversuche.
@@ -158,7 +164,7 @@ weiterhin aus. 109 Mock-Tests bestanden; eine In-game-Abnahme steht aus.
   bündelt Framework-Aufrufe. Neue abstrakte NPCs können an freien, nicht sichtbaren
   Positionen materialisiert werden.
 
-**Verifikation:** 109 automatisierte Tests bestanden, darunter Lua-5.1-Ausführung der
+**Verifikation:** 153 automatisierte Tests bestanden, darunter Lua-5.1-Ausführung der
 Kernlogik und des Adapters mit Spiel-Mocks. Der Fetch-Test prüft Bewegungsschritte,
 Aufgabenfolge und die Identität desselben übertragenen Gegenstands. Der Python-Bridge
 wurde mit Offline-, Zeitüberschreitungs- und Rate-Limit-Fällen getestet.

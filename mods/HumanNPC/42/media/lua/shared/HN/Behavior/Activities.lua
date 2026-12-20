@@ -19,10 +19,14 @@ local Activities={
  Patrolling={id='Patrolling',interruptible=true,needsClear=false},
  Trading={id='Trading',interruptible=true,needsClear=true},
  Thinking={id='Thinking',interruptible=true,needsClear=true},
+ -- Brain free-time activities (§2.10): keeping someone company, taking a breather.
+ Socializing={id='Socializing',interruptible=true,needsClear=true},
+ Relaxing={id='Relaxing',interruptible=true,needsClear=true},
 }
 local STATE_ALLOWED={
  Idle={'Wandering','Looting','Conversation','Guarding','Resting','Traveling','Following',
-  'Waiting','Eating','Drinking','Healing','Sleeping','Investigating','Patrolling','Trading','Thinking'},
+  'Waiting','Eating','Drinking','Healing','Sleeping','Investigating','Patrolling','Trading','Thinking',
+  'Socializing','Relaxing'},
  Careful={'Wandering','Looting','Guarding','Resting','Hiding','Traveling','Following','Waiting',
   'Eating','Drinking','Healing','Investigating','Patrolling','Thinking'},
  Danger={'Fighting','Hiding','Traveling','Following','Healing'},

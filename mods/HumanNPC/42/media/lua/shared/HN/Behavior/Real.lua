@@ -6,21 +6,25 @@ local Needs=require 'HN/Behavior/Needs'
 local Perception=require 'HN/Behavior/Perception'
 local Danger=require 'HN/Behavior/Danger'
 local Activities=require 'HN/Behavior/Activities'
+local Brain=require 'HN/Behavior/Brain'
 local Real={}
 local ACTIVITY_ACTION={
  Fighting='Neutralize',Hiding='Hide',Looting='Looting',Wandering='Wander',
  Resting='Rest',Sleeping='Rest',Conversation='Conversation',Investigating='Observe',
  Guarding='Guard',Patrolling='Guard',Following='Task',Waiting='Task',
  Traveling='Task',Eating='Idle',Drinking='Idle',Healing='Idle',Trading='Idle',Thinking='Idle',
+ Socializing='Socialize',Relaxing='Relax',
 }
 function Real.ensure(n)
  States.ensure(n)
  Perception.ensure(n)
  Needs.ensure(n)
  Tasks.ensure(n)
- if n.needs.food and n.needs.hunger==nil then n.needs.hunger=n.needs.food end
- if n.needs.hydration and n.needs.thirst==nil then n.needs.thirst=100-(n.needs.hydration or 50) end
- if n.needs.energy and n.needs.fatigue==nil then n.needs.fatigue=100-(n.needs.energy or 50) end
+ -- The legacy keys are authoritative in the real simulation; keep the concept keys in step so stale
+ -- tile-simulation values cannot trigger urgent needs.
+ if n.needs.food then n.needs.hunger=n.needs.food end
+ if n.needs.hydration then n.needs.thirst=100-n.needs.hydration end
+ if n.needs.energy then n.needs.fatigue=100-n.needs.energy end
  return n.behavior
 end
 function Real.observationFromThreat(n,threat,extra)
@@ -98,8 +102,8 @@ local function decide(n,o)
  if o.ignorePlayer and (b.state=='Danger' or b.state=='Fleeing') and (not o.count or o.count==0) then
   States.set(n,'Idle',hour,'ignore-mode clear')
  end
- -- Drop sticky self/hint tasks that no longer match the observation.
- if b.mainTask then
+ -- Drop sticky self/hint tasks that no longer match the observation (the brain manages its own).
+ if b.mainTask and not b.mainTask.intention then
   local t=b.mainTask.type
   if t=='Guarding' and not o.guard then b.mainTask=nil
   elseif t=='Looting' and (o.searchCooling or (o.hasFood and o.hasWater and not o.suppliesLow
@@ -160,24 +164,23 @@ local function decide(n,o)
   n.nearbyState='Conversation'; n.nearbyReason='initiated talk'
   return 'Conversation','initiated talk'
  end
- -- Autonomous needs / scavenging when no player order and no threat.
- if (not observation.count or observation.count==0) and not observation.playerHostile
-     and not o.busy and not o.searchCooling then
-  if o.suppliesLow or o.scavengeActive or o.scavengeReady
-      or (not o.hasFood and (n.needs.food or 0)>=40)
-      or (not o.hasWater and (n.needs.hydration or 100)<=60) then
-   if not b.mainTask or b.mainTask.issuer=='self' or b.mainTask.issuer=='hint' then
-    Tasks.setMain(n,Tasks.create(n,'Looting',{issuer='self',priority=2}))
-   end
-  elseif (n.needs.energy or 100)<=20 and (n.emotions.fear or 0)<20 then
-   if not b.mainTask or b.mainTask.issuer=='self' or b.mainTask.issuer=='hint' then
-    Tasks.setMain(n,Tasks.create(n,'Resting',{issuer='self',priority=2}))
-   end
-  elseif o.wanderReady then
-   if not b.mainTask or b.mainTask.issuer=='self' or b.mainTask.issuer=='hint' then
-    Tasks.setMain(n,Tasks.create(n,'Wandering',{issuer='self',priority=1}))
-   end
+ -- Brain (§2.10): weighted needs, day form and the day plan choose the autonomous intention.
+ -- It also runs during player orders (for the panel and dialogue) but only takes over free time.
+ if (observation.count or 0)==0 and not observation.playerHostile then
+  local intent=Brain.decide(n,o)
+  local activity=intent.activity
+  -- Nobody sleeps while still wary (Careful); they rest where they are instead.
+  if activity=='Sleeping' and not Activities.allowed(b.state,activity) then activity='Resting'; n.restMode='rest' end
+  local main=b.mainTask
+  if not o.busy and not o.guard and (not main or Tasks.isAutonomous(main))
+      and (not main or main.intention~=intent.id or main.type~=activity) then
+   if main then main.status='Cancelled'; b.mainTask=nil end
+   local task=Tasks.create(n,activity,{issuer='self',priority=intent.urgent and 3 or 1})
+   task.intention=intent.id
+   Tasks.setMain(n,task)
   end
+  -- Starving or parched while following: grab supplies near the player instead of walking on empty.
+  n.brain.override=(o.follow and intent.urgent and intent.focus) and 'follow-loot' or nil
  end
  local behavior,action=Real.evaluate(n,observation,hour)
  -- Guards chase only up to a maximum distance, then return to their area (§2.2.5).

@@ -110,24 +110,37 @@ function Tasks.cancel(n,reason)
  if b.mainTask then b.mainTask.status='Cancelled'; b.mainTask.cancelReason=reason; b.mainTask=nil end
  if b.sideTask then b.sideTask.status='Cancelled'; b.sideTask=nil end
 end
+-- Self-chosen work (brain, hints, LLM thinking) that a player order may replace.
+function Tasks.isAutonomous(task)
+ return task~=nil and (task.issuer=='self' or task.issuer=='hint' or task.issuer=='thinking')
+end
 function Tasks.fromLegacyQueue(n,opts)
  -- Bridge old Core.queue follow/wait/guard into behavior main tasks once.
  opts=opts or {}
  local b=Tasks.ensure(n)
- if b.mainTask then return b.mainTask end
+ -- An order that left the queue (done, failed, cancelled) no longer holds the main slot.
+ local main=b.mainTask
+ if main and main.legacyId then
+  local queued=false
+  for _,entry in ipairs(n.queue or {}) do if entry.id==main.legacyId then queued=true end end
+  if not queued then main.status='Completed'; b.mainTask=nil end
+ end
  local q=n.queue and n.queue[1]
+ if b.mainTask and not (q and Tasks.isAutonomous(b.mainTask)) then return b.mainTask end
  if not q then return nil end
- if opts.skipFollow and q.type=='follow' then return nil end
+ if opts.skipFollow and q.type=='follow' then return b.mainTask end
  local map={follow='Following',wait='Waiting',guard='Guarding',patrol='Patrolling',
   fetch='Looting',move='Traveling',rest='Resting',pickup='Looting',deliver='Traveling'}
  local kind=map[q.type]
- if not kind then return nil end
+ if not kind then return b.mainTask end
  local task=Tasks.create(n,kind,{
   issuer=q.player_id or 'player',priority=q.priority or 1,
   position=q.target and {x=q.target.x,y=q.target.y,z=q.target.z},
   target=q.target,sideActivity=q.sideActivity,started=q.started,
  })
  task.legacyId=q.id
+ -- A player order replaces self-chosen work outright; it is not kept as a memory task.
+ if b.mainTask then b.mainTask.status='Cancelled'; b.mainTask=nil end
  return Tasks.setMain(n,task)
 end
 return Tasks

@@ -14,6 +14,9 @@ local Behavior={
  LootMemory=require 'HN/Behavior/LootMemory',
  Thinking=require 'HN/Behavior/Thinking',
  Group=require 'HN/Behavior/Group',
+ Brain=require 'HN/Behavior/Brain',
+ DayPlan=require 'HN/Behavior/DayPlan',
+ Places=require 'HN/Behavior/Places',
 }
 function Behavior.boot(n) return Real.ensure(n) end
 function Behavior.choose(n,o) return Real.choose(n,o) end

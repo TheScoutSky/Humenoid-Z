@@ -2,6 +2,8 @@ local Rules=require 'HN/Nearby'
 local Adapter=require 'HN/Adapter'
 local Nav=require 'HN/Navigation'
 local LootMemory=require 'HN/Behavior/LootMemory'
+local Brain=require 'HN/Behavior/Brain'
+local Places=require 'HN/Behavior/Places'
 local A={}
 function A.attach(H,Core)
  local function hour() return getGameTime():getWorldAgeHours() end
@@ -57,28 +59,35 @@ function A.attach(H,Core)
   if actor:getZ()==z and H.distance(actor,{getX=function() return x end,getY=function() return y end,getZ=function() return z end})<=stop then return nil,true end
   return Adapter.move(actor,x,y,z,sneak and 'SneakWalk' or 'Walk'),false
  end
+ -- Score and supply kind of an item. Food and water are taken up to the brain's reserve (days of
+ -- supply); the brain's loot focus (food/water/medical/weapon) is preferred over other finds.
  local function lootScore(item,counts,n)
-  local ok,score=pcall(function()
-   local kind=item:getFullType()
+  local ok,score,kind=pcall(function()
+   local fullType=item:getFullType()
+   local days=(n.brain and n.brain.target) or 2
    local fluid=item.getFluidContainer and item:getFluidContainer()
-   if counts.water<0.5 and fluid and fluid.getAmount and fluid:getAmount()>0
-       and Fluid and Fluid.Water and fluid.contains and fluid:contains(Fluid.Water) then return 100 end
-   if counts.food<2 and instanceof(item,'Food') and item:getHungerChange()<0 and not item:isRotten()
+   if counts.water<days*Brain.WATER_PER_DAY and fluid and fluid.getAmount and fluid:getAmount()>0
+       and Fluid and Fluid.Water and fluid.contains and fluid:contains(Fluid.Water) then return 100,'water' end
+   if counts.food<days*Brain.FOOD_PER_DAY and instanceof(item,'Food') and item:getHungerChange()<0 and not item:isRotten()
        and (not item:isbDangerousUncooked() or item:isCooked()) and item:getPoisonPower()<=0 then
     if item.isFresh and not item:isFresh() and n.needs.food<80 then return 0 end
-    return 80+math.min(10,-item:getHungerChange()*10)
+    return 80+math.min(10,-item:getHungerChange()*10),'food'
    end
-   if (kind=='Base.Bandage' or kind=='Base.RippedSheets') and counts.bandages<5 then return counts.bandages<=2 and 75 or 35 end
+   if (fullType=='Base.Bandage' or fullType=='Base.RippedSheets') and counts.bandages<5 then
+    return counts.bandages<=2 and 75 or 35,'medical'
+   end
    if instanceof(item,'HandWeapon') then
     local quality=Rules.weaponQuality(item)
-    if item:isRanged() and (counts.firearms<1 or quality>counts.firearmQuality+8) then return 65+quality/10 end
-    if not item:isRanged() and (counts.melee<1 or quality>counts.meleeQuality+8) then return 60+quality/10 end
+    if item:isRanged() and (counts.firearms<1 or quality>counts.firearmQuality+8) then return 65+quality/10,'weapon' end
+    if not item:isRanged() and (counts.melee<1 or quality>counts.meleeQuality+8) then return 60+quality/10,'weapon' end
    end
-   if counts.magazines<2 and counts.magTypes[kind] then return 45 end
-   if counts.ammoTypes[kind] then return 30 end
+   if counts.magazines<2 and counts.magTypes[fullType] then return 45,'weapon' end
+   if counts.ammoTypes[fullType] then return 30,'weapon' end
    return 0
   end)
-  return (ok and score) or 0
+  if not ok or not score or score<=0 then return 0 end
+  if n.lootFocus then score=score*(kind==n.lootFocus and 1.5 or 0.7) end
+  return score,kind
  end
  local function containerItemCount(container)
   if not container or not container.getItems then return 1 end
@@ -99,6 +108,7 @@ function A.attach(H,Core)
   local reachable=not nearPlayer and Nav.scan(actor,Nav.SCAN_RADIUS,n) or nil
   local radius=(require 'HN/Config').lootScanRadius or 7
   local rooms={}
+  local seen={}
   nearbySquares(actor,radius,function(sq)
    local info=LootMemory.info(sq)
    local room=info and not info.outdoors and info.roomID
@@ -118,7 +128,8 @@ function A.attach(H,Core)
       local items=container:getItems()
       for ii=0,items:size()-1 do
        local item=items:get(ii)
-       local score=lootScore(item,counts,n)
+       local score,kind=lootScore(item,counts,n)
+       if kind then seen[#seen+1]={kind=kind,x=sq:getX(),y=sq:getY(),z=sq:getZ()} end
        if score>0 and not actor:getInventory():hasRoomFor(actor,item) then score=0 end
        if not nearPlayer and Nav.blocked(n,'loot:'..tostring(item:getID())) then score=0 end
        if score>0 and approach then score=score/(1+approach.distance*0.06) end
@@ -134,6 +145,12 @@ function A.attach(H,Core)
     end
    end
   end)
+  -- Other useful finds go into the cognitive map; the brain comes back for them when it needs them.
+  for _,spot in ipairs(seen) do
+   if not best or spot.x~=best.x or spot.y~=best.y or spot.z~=best.z then
+    Places.note(n,spot.kind,spot.x,spot.y,spot.z,h)
+   end
+  end
   if not nearPlayer then
    -- Rooms fully inside the scan, entered recently or occupied now, without useful supplies count as looted.
    local here=LootMemory.info(actor:getSquare())
@@ -251,7 +268,7 @@ function A.attach(H,Core)
   end
   return false
  end
- local function findWaterSource(actor)
+ local function findWaterSource(actor,n)
   local result
   nearbySquares(actor,5,function(sq)
    local objects=sq:getObjects()
@@ -264,35 +281,61 @@ function A.attach(H,Core)
     end
    end
   end)
+  if result and n then Places.note(n,'waterSource',result.square:getX(),result.square:getY(),result.square:getZ(),hour()) end
   return result
  end
- local function fillBottle(actor,n,counts)
-  if counts.water>=0.5 or not FluidContainer or not FluidContainer.Transfer then return false end
-  local items=actor:getInventory():getItems(); local bottle
+ local function emptyBottle(actor)
+  local items=actor:getInventory():getItems()
   for i=0,items:size()-1 do
    local item=items:get(i)
    local fluid=item.getFluidContainer and item:getFluidContainer()
-   if fluid and fluid:getFreeCapacity()>0 and (fluid:getAmount()==0 or fluid:contains(Fluid.Water)) then
-    bottle=fluid; break
-   end
+   if fluid and fluid:getFreeCapacity()>0 and (fluid:getAmount()==0 or fluid:contains(Fluid.Water)) then return fluid end
   end
-  if not bottle then return false end
-  local source=findWaterSource(actor)
+ end
+ -- Fill a bottle at a tap or barrel; without a bottle a thirsty NPC drinks there directly.
+ local function fillBottle(actor,n,counts)
+  local days=(n.brain and n.brain.target) or 2
+  if counts.water>=days*Brain.WATER_PER_DAY or not FluidContainer or not FluidContainer.Transfer then return false end
+  local bottle=emptyBottle(actor)
+  -- Drinking straight from the source is skipped for an hour after it failed (unknown fluid API).
+  local thirsty=(n.needs.hydration or 100)<=70 and hour()>=(n.tapFailedUntil or -1)
+  if not bottle and not thirsty then return false end
+  local source=findWaterSource(actor,n)
   if not source then return false end
   local sq=source.square
   local adjacent=AdjacentFreeTileFinder.Find(sq,actor)
   if not adjacent then return false end
   local movement,arrived=move(actor,n,adjacent:getX()+0.5,adjacent:getY()+0.5,adjacent:getZ(),0.8,false)
-  if not arrived then n.status='Going to fill a water bottle'; return {movement} end
+  if not arrived then n.status=bottle and 'Going to fill a water bottle' or 'Going to drink at the tap'; return {movement} end
   if H.canTouch(actor,sq) then
-   local amount=math.min(bottle:getFreeCapacity(),source.fluid:getAmount(),1)
-   if amount>0 then
-    FluidContainer.Transfer(source.fluid,bottle,amount)
-    actor:getInventory():setDrawDirty(true); Adapter.syncInventory(actor)
-    n.status='Filled a water bottle'
+   if bottle then
+    local amount=math.min(bottle:getFreeCapacity(),source.fluid:getAmount(),1)
+    if amount>0 then
+     FluidContainer.Transfer(source.fluid,bottle,amount)
+     actor:getInventory():setDrawDirty(true); Adapter.syncInventory(actor)
+     n.status='Filled a water bottle'
+    end
+   else
+    local used=math.min(0.4,source.fluid:getAmount())
+    if used>0 and pcall(function() source.fluid:adjustAmount(source.fluid:getAmount()-used) end) then
+     n.needs.hydration=math.min(100,n.needs.hydration+used*180)
+     n.status='Drank water at the tap'
+    else
+     n.tapFailedUntil=hour()+1
+    end
    end
   end
   return {}
+ end
+ local PLACE_KINDS={food={food=true},water={water=true,waterSource=true},medical={medical=true},weapon={weapon=true}}
+ local ANY_SUPPLY={food=true,water=true,medical=true,weapon=true}
+ local PLACE_LABEL={food='a place with food',water='a place with water',waterSource='a water tap I know',
+  medical='a place with bandages',weapon='a place with a weapon'}
+ -- Nearest remembered place for the current loot focus (a tap only helps with a bottle or when thirsty).
+ local function rememberedPlace(actor,n)
+  local kinds=PLACE_KINDS[n.lootFocus] or ANY_SUPPLY
+  if kinds.waterSource and not emptyBottle(actor) and (n.needs.hydration or 100)>70 then kinds={water=true} end
+  return Places.best(n,kinds,actor:getX(),actor:getY(),actor:getZ(),hour(),60)
  end
  local function roamForLoot(actor,n,label,purpose)
   n.status=label or 'Exploring accessible rooms for supplies'
@@ -523,7 +566,10 @@ function A.attach(H,Core)
    guardOutside=math.sqrt((actor:getX()-area.x)^2+(actor:getY()-area.y)^2)>limit
    soundInGuardArea=sound~=nil and math.sqrt((sound.x-area.x)^2+(sound.y-area.y)^2)<=limit
   end
+  local hourOfDay
+  pcall(function() hourOfDay=getGameTime():getHour() end)
   local state,reason=Rules.choose(n,{ignorePlayer=ignore,count=threat.count or 0,triggered=threat.triggered,
+   supplies=counts,hourOfDay=hourOfDay,
    sound=sound,groupAlert=Behavior.Group.summary(n,hour()),hasMedical=counts.bandages>0,
    guardOutside=guardOutside,soundInGuardArea=soundInGuardArea,
    investigatedRecently=sound~=nil and n.investigatedSound==sound.hour,
@@ -578,6 +624,13 @@ function A.attach(H,Core)
    Adapter.defendAgainstPlayer(actor)
   end
   if state=='Hide' then n.hideLatch=true end
+  -- Urgent changes of mind are said out loud when the player is around (at most every 1.5 hours).
+  local brain=n.brain
+  if brain and brain.changed and brain.intention and brain.intention.urgent and not ignore and not n.interaction
+      and playerDist<=12 and hour()-(n.lastThoughtSaid or -100)>=1.5 then
+   n.lastThoughtSaid=hour()
+   H.say(n,brain.intention.thought)
+  end
   local b=n.behavior
   n.sneak=(b and b.state=='Careful') or (state=='Observe' and threat.count and threat.count>0)
    or state=='Hide' or state=='Investigate' or (state=='Flee' and not threat.triggered)
@@ -613,6 +666,16 @@ function A.attach(H,Core)
   local steps=Nav.step(actor,n)
   return true,steps
  end
+ -- Brain rest, sleep and breathers restore energy and calm over game time.
+ local RECOVERY={sleep={energy=12,stress=10},rest={energy=6,stress=8},relax={energy=2,stress=6}}
+ local function recover(n,mode)
+  local h=hour()
+  local dt=math.max(0,math.min(0.1,h-(n.lastRecoverHour or h)))
+  n.lastRecoverHour=h
+  local rate=RECOVERY[mode] or RECOVERY.rest
+  n.needs.energy=math.min(100,(n.needs.energy or 0)+rate.energy*dt)
+  n.needs.stress=math.max(0,(n.needs.stress or 0)-rate.stress*dt)
+ end
  function H.nearbyStep(actor,n)
   local state=n.nearbyState
   local observed=H.nearbyObservers and H.nearbyObservers[n.id]
@@ -639,9 +702,38 @@ function A.attach(H,Core)
   if state=='Hide' then return hideStep(actor,n) end
   if state=='Flee' then return fleeStep(actor,n) end
   if state=='Rest' and not activeTask(n) then
-   local actions,done=H.restNearby(actor,n,n)
-   if done then n.needs.energy=math.min(100,n.needs.energy+60); n.sleepStarted=nil end
+   local mode=n.restMode
+   local actions,done,resting=H.restNearby(actor,n,n,{anywhere=mode=='rest',brain=mode~=nil})
+   -- Brain rest and sleep recover continuously; the brain ends them once rested (§2.10).
+   if mode then
+    if resting then recover(n,mode) else n.lastRecoverHour=nil end
+   elseif done then n.needs.energy=math.min(100,n.needs.energy+60); n.sleepStarted=nil end
    return true,actions
+  end
+  if state=='Relax' and not activeTask(n) and not n.interaction then
+   n.status='Taking a breather'
+   recover(n,'relax')
+   Adapter.rest(actor,0.005)
+   return true,{}
+  end
+  if state=='Socialize' and not activeTask(n) and not n.interaction then
+   local p=player()
+   local target
+   if p and not H.ignoreMode() and H.distance(actor,p)<15 and Core.getTrust(n,H.playerID())>=0 then target=p
+   elseif observed and H.distance(actor,observed)<15 then target=observed end
+   if not target then
+    n.status='Looking for some company'
+    local tasks=Nav.explore(actor,n,{purpose='wander'})
+    return true,tasks
+   end
+   local d=H.distance(actor,target)
+   if d>3 then
+    n.status='Walking over to keep someone company'
+    return true,{Adapter.move(actor,target:getX(),target:getY(),target:getZ(),'Walk')}
+   end
+   n.status='Keeping someone company'
+   if actor.faceLocationF then pcall(function() actor:faceLocationF(target:getX(),target:getY()) end) end
+   return true,{}
   end
   if state=='Looting' and not activeTask(n) then
    local counts=Rules.inventory(actor,Adapter.brain(actor))
@@ -659,6 +751,18 @@ function A.attach(H,Core)
     local fill=fillBottle(actor,n,counts)
     if fill then return true,fill end
     if makeBandage(actor,n,counts) then return true,{} end
+    -- Nothing here: head for a remembered place before searching blindly (§2.11).
+    local place=rememberedPlace(actor,n)
+    if place then
+     local steps,travel=Nav.travel(actor,n,place,'place:'..Nav.key(place.x,place.y,place.z),{stop=3,purpose='loot'})
+     if travel=='moving' then
+      n.lootStuckSince=nil
+      n.status='Heading to '..(PLACE_LABEL[place.kind] or 'a place I remember')
+      return true,steps
+     end
+     -- Arrived and found nothing, or no way there: the memory is no longer useful.
+     Places.forget(n,place)
+    end
     if hour()-(n.lootStuckSince or hour())>0.35 then
      if n.nearbyTarget then
       local _,_,markSq=H.resolve(n.nearbyTarget)
@@ -700,25 +804,40 @@ function A.attach(H,Core)
   end
   return false
  end
- function H.restNearby(actor,n,record)
+ -- opts.anywhere: a short rest that needs no bed (an indoor room if one is near, else right here).
+ -- opts.brain: the brain's own sleep may travel back to the remembered home bed.
+ -- Returns tasks, done (one hour rested) and whether the NPC is actually resting now.
+ function H.restNearby(actor,n,record,opts)
+  opts=opts or {}
   if n.emotions.fear>=20 or n.danger then n.status='Too frightened to rest'; return {},false end
   local bed=record.bedTarget and square(record.bedTarget.x,record.bedTarget.y,record.bedTarget.z)
-      or roomSquare(actor,true)
+      or roomSquare(actor,not opts.anywhere)
   if not bed then
    record.bedTarget=nil
+   if opts.anywhere then
+    n.status='Sitting down for a short rest'
+    Adapter.rest(actor,0.01)
+    return {},false,true
+   end
+   if opts.brain and n.home then
+    local steps,travel=Nav.travel(actor,n,n.home,'home',{stop=1,purpose='home'})
+    if travel=='moving' then n.status='Heading home to sleep'; return steps,false end
+   end
    n.status='Looking for a safe bed'
    return roamForLoot(actor,n,'Searching for a house with a bed','bed'),false
   end
   record.bedTarget={x=bed:getX(),y=bed:getY(),z=bed:getZ()}
   local movement,arrived=move(actor,n,bed:getX()+0.5,bed:getY()+0.5,bed:getZ(),0.8,false)
-  if not arrived then n.status='Going to a bed'; return {movement},false end
+  if not arrived then n.status=opts.anywhere and 'Going inside to rest' or 'Going to a bed'; return {movement},false end
   local doorMove,closed=closeRoomDoor(actor,bed)
   if doorMove then n.status='Closing the room door'; return {doorMove},false end
-  if not closed then n.status='Cannot close the room door'; return {},false end
+  if not closed and not opts.anywhere then n.status='Cannot close the room door'; return {},false end
+  -- A closed room with a bed becomes home; the brain returns there to sleep.
+  if not record.sleepStarted and not opts.anywhere then Places.setHome(n,bed:getX(),bed:getY(),bed:getZ(),hour()) end
   record.sleepStarted=record.sleepStarted or hour()
-  n.status='Resting in a room with a bed'
+  n.status=opts.anywhere and 'Resting in a quiet room' or 'Resting in a room with a bed'
   Adapter.rest(actor,0.01)
-  return {},hour()-record.sleepStarted>=1
+  return {},hour()-record.sleepStarted>=1,true
  end
 end
 return A

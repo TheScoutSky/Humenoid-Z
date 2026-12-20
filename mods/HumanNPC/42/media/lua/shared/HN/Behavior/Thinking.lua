@@ -17,7 +17,8 @@ function Thinking.ensure(n)
 end
 function Thinking.should(n,hour,ctx)
  local t=Thinking.ensure(n)
- if t.pending then return false,'pending' end
+ -- A request lost on save/load or a cleared slot must not block thinking forever.
+ if t.pending and hour-(t.started or -100)<0.2 then return false,'pending' end
  if Config.ignoreMode then return false,'ignore' end
  if n.danger or n.playerAggressor or n.hostilePlayer then return false,'danger' end
  if n.interaction then return false,'busy' end
@@ -33,6 +34,9 @@ function Thinking.should(n,hour,ctx)
  local idleFor=hour-(n.lastDecisionHour or n.createdHour or 0)
  if idleFor<Thinking.MIN_IDLE_HOURS and not (ctx and ctx.force) then return false,'too-soon' end
  if Needs.urgent(n) then return false,'urgent-need' end
+ -- The brain decides on its own; the LLM only breaks genuine ties between its top motives.
+ local brain=n.brain
+ if brain and brain.intention and not brain.closeCall and not (ctx and ctx.force) then return false,'clear-choice' end
  return true
 end
 function Thinking.snapshot(n,counts,opts)
@@ -59,6 +63,9 @@ function Thinking.snapshot(n,counts,opts)
   threat=n.threatGroup and n.threatGroup.tier or 'none',
   options=options,
   lootedNearby=opts.lootedNearby==true,
+  -- Brain motives (intention id + weight) and day form, so the tie-break stays in character.
+  close=n.brain and n.brain.scores and {n.brain.scores[1],n.brain.scores[2],n.brain.scores[3]} or nil,
+  form=n.brain and n.brain.formLabel or nil,
  }
 end
 function Thinking.begin(n,hour)
@@ -86,6 +93,9 @@ function Thinking.apply(n,decision,hour)
  if not Activities.allowed(state,activity) then activity='Wandering' end
  Tasks.setMain(n,Tasks.create(n,activity,{issuer='thinking',priority=1}))
  States.setActivity(n,activity)
+ -- The brain keeps this choice for a while through its LLM bonus (Brain.LLM_BONUS).
+ n.brain=n.brain or {}
+ n.brain.llm={activity=activity,hour=hour}
  n.nearbyState=({
   Looting='Looting',Resting='Rest',Sleeping='Rest',Wandering='Wander',
   Guarding='Guard',Patrolling='Guard',Investigating='Observe',Hiding='Hide',
@@ -97,5 +107,7 @@ end
 function Thinking.fail(n,hour,reason)
  Thinking.ensure(n).pending=false
  Thinking.apply(n,{activity='Wandering',reason=reason or 'fallback'},hour)
+ -- A fallback is no LLM opinion; the brain gets no bonus for it.
+ if n.brain then n.brain.llm=nil end
 end
 return Thinking
