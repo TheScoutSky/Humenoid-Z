@@ -1,0 +1,4 @@
+name=Human NPC Foundation Probe
+id=HumanNPCProbe
+description=Development diagnostic only. Tests server commands and native survivor visuals; not a playable NPC mod.
+versionMin=42.20.4

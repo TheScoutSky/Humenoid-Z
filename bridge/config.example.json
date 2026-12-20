@@ -1,0 +1,8 @@
+{
+  "provider": "gemini",
+  "model": "",
+  "timeout_seconds": 15,
+  "requests_per_minute": 30,
+  "max_requests_per_run": 0,
+  "npc_cooldown_seconds": 0
+}

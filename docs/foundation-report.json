@@ -1,0 +1,9 @@
+{
+  "jar_sha256": "80e405a4bfc42f6072e75b3735f458a6514143da011d3226007ded305a442f44",
+  "native_survivor_final": true,
+  "survivor_overrides_getVisual": false,
+  "living_character_overrides_getVisual": false,
+  "base_getVisual_unconditionally_throws": true,
+  "survivor_named_packets": [],
+  "scope": "Static inspection; no claim of a two-client runtime test"
+}

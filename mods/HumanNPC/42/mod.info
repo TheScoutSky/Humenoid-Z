@@ -1,0 +1,6 @@
+name=Human Survivors - Singleplayer Prototype
+id=HumanNPC
+require=Bandits2
+versionMin=42.20.4
+description=Singleplayer human companions with emotions, free-text Gemini conversations and deterministic tasks. Requires the separately installed Bandits V2 mod. English UI. Development prototype.
+incompatible=\TrueCompanions

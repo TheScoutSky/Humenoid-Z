@@ -1,0 +1,13 @@
+---
+description: HumanNPC mod workflow - always load the project skill and install the mod after changes
+alwaysApply: true
+---
+
+# HumanNPC workflow
+
+- Before working on this project, read `.cursor/skills/humannpc-dev/SKILL.md` for the project map, rules and pitfalls.
+- After every change to files under `mods/HumanNPC/`, finish with:
+  1. Run the test suite (command in the skill) and fix failures.
+  2. Run `tools/Install-SinglePlayer.ps1` (with `required_permissions: ["all"]`) so the game gets the current copy.
+  3. Remind the user to restart Project Zomboid.
+- Never commit unless explicitly asked.
