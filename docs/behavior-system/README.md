@@ -15,10 +15,13 @@ Implemented against [NPC-Behavior.md](./NPC-Behavior.md). Implementation notes l
 | `HN/Behavior/Perception.lua` | Sight range factors, cone, sounds, lastKnown estimate, zombie clusters |
 | `HN/Behavior/Needs.lua` | Needs (spec priority §2.9) + emotion tick + food choice |
 | `HN/Behavior/Group.lua` | Shared alerts, roles, leader choice (§2.8) |
-| `HN/Behavior/Real.lua` | Real-sim choose → legacy action labels (incl. `Investigate`, `Flee` vs. `Hide`) |
+| `HN/Behavior/Real.lua` | Real-sim choose → legacy action labels (incl. `Investigate`, `Flee` vs. `Hide`); autonomy comes from `Brain` |
+| `HN/Behavior/Brain.lua` | Weighted needs, day form, intentions with urgency, commitment and plan/LLM bonuses (§2.10) |
+| `HN/Behavior/DayPlan.lua` | Daily goals with effort budget, progress, replanning, LLM order, player advice (§2.10.3) |
+| `HN/Behavior/Places.lua` | Cognitive map: supplies, water sources, home, danger zones (§2.11) |
 | `HN/Behavior/TileSim.lua` | Abstract tile simulation: fights, death, following, catch-up |
 | `HN/Behavior/LootMemory.lua` | Searched containers, looted rooms / buildings (stable IDs) |
-| `HN/Navigation.lua` (client) | Edge-aware multi-floor routing (stairs), per-floor exit memory, stuck detection, bad-edge memory, bush avoidance, exploration |
+| `HN/Navigation.lua` (client) | Edge-aware multi-floor routing (stairs), A* long routes (48 tiles) around danger zones, partial routes, travel in legs, per-floor exit memory, stuck detection, bad-edge memory, bush avoidance, exploration |
 
 ## Integration
 
@@ -27,7 +30,8 @@ Implemented against [NPC-Behavior.md](./NPC-Behavior.md). Implementation notes l
 - `World` uses concept tile kinds (8-neighbor), `TileSim.stepNPC` for abstract NPCs, `World.formGroup` on encounters
 - Runtime: sight env (night/weather/panic), `OnWorldSound` → Perception, group alert sharing, `taskMemoryContext` (memory-task validation; `H.memoryContext` is the LLM memory list), remains of off-screen deaths, activity-based spawn squares
 - `Life.selfCare` sets Eating / Drinking / Healing; guard area patrol + chase limit
-- UI shows `State / Activity`
+- Bridge modes: `dialogue` (with `context.mind` and `plan_advice`), `thinking` (brain close calls), `plan` (daily goal order)
+- UI shows `State / Activity`; debug panel also shows form, intention and day plan
 - Debug Mode: context menu "Human NPC: tile simulation viewer" (`HN/TileDebug.lua` + `HumanNPCTileSim` panel) shows the tile grid (danger, NPCs, groups, dead), tile/NPC details, a session-only `TileSim.events` log, and lets you fast-forward +1h/+6h
 
 ## Open
@@ -39,4 +43,4 @@ Implemented against [NPC-Behavior.md](./NPC-Behavior.md). Implementation notes l
 
 ## Tests
 
-`tests/test_behavior.py`, `tests/test_navigation.py` plus existing suite (146 OK).
+`tests/test_behavior.py`, `tests/test_navigation.py`, `tests/test_brain.py` plus existing suite (153 OK, 3 skipped).

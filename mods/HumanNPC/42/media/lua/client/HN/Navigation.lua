@@ -1,5 +1,6 @@
 local Adapter=require 'HN/Adapter'
 local LootMemory=require 'HN/Behavior/LootMemory'
+local Places=require 'HN/Behavior/Places'
 local Nav={}
 Nav.SCAN_RADIUS=12
 Nav.EXIT_RADIUS=16
@@ -14,6 +15,12 @@ Nav.VISIT_CELL=3
 Nav.MAX_REPATHS=2
 Nav.BUSH_COST=4
 Nav.TREE_COST=5
+-- Long-range routes (§2.11): A* over the same edges, bounded by radius and node budget.
+-- ponytail: weighted A* with a node budget; a room/cell graph if longer trips are ever needed.
+Nav.ROUTE_RADIUS=48
+Nav.ROUTE_NODES=3000
+Nav.HEURISTIC=1.2
+Nav.TRAVEL_LEGS=6
 local COST={walk=1,door=2.5,climb=4,stairs=6}
 local function now() return getTimestampMs()/1000 end
 local function try(fn) local ok,value=pcall(fn); if ok then return value end end
@@ -80,10 +87,9 @@ local function edgeOwner(a,b)
  if b:getY()>a:getY() then return b,true end
  return a,true
 end
+-- B42 removed getDoor(boolean north); the square finds the door on the shared edge itself.
 local function doorBetween(a,b)
- local owner,north=edgeOwner(a,b)
- if not owner.getDoor then return nil end
- return try(function() return owner:getDoor(north) end)
+ return try(function() return a:getDoorTo(b) end)
 end
 Nav.doorBetween=doorBetween
 local function canOpen(door)
@@ -116,13 +122,12 @@ end
 function Nav.fenceBetween(a,b)
  if not a or not b then return nil end
  if try(function() return a:isWindowTo(b) end) then return nil end
+ -- Edge lookups by neighbour (B42 has no getHoppableThumpable(boolean north) any more).
+ local object=try(function() return a:getHoppableThumpableTo(b) end)
+ if isLowFence(object) then return object end
+ object=try(function() return a:getHoppableTo(b) end)
+ if isLowFence(object) then return object end
  local owner,north=edgeOwner(a,b)
- for _,getter in ipairs({'getHoppableThumpable','getHoppable'}) do
-  if owner[getter] then
-   local object=try(function() return owner[getter](owner,north) end)
-   if isLowFence(object) then return object end
-  end
- end
  local objects=owner.getObjects and try(function() return owner:getObjects() end)
  if objects and objects.size then
   for i=0,objects:size()-1 do
@@ -180,7 +185,7 @@ local function push(heap,node)
  heap[#heap+1]=node; local i=#heap
  while i>1 do
   local parent=math.floor(i/2)
-  if heap[parent].distance<=heap[i].distance then break end
+  if heap[parent].rank<=heap[i].rank then break end
   heap[parent],heap[i]=heap[i],heap[parent]; i=parent
  end
 end
@@ -190,42 +195,54 @@ local function pop(heap)
   heap[1]=last; local i=1
   while true do
    local l,r,s=i*2,i*2+1,i
-   if l<=#heap and heap[l].distance<heap[s].distance then s=l end
-   if r<=#heap and heap[r].distance<heap[s].distance then s=r end
+   if l<=#heap and heap[l].rank<heap[s].rank then s=l end
+   if r<=#heap and heap[r].rank<heap[s].rank then s=r end
    if s==i then break end
    heap[s],heap[i]=heap[i],heap[s]; i=s
   end
  end
  return top
 end
--- Cost-ordered flood fill on the actor's floor. Returns nodes by key, nodes in cost order, door frontiers.
-function Nav.scan(actor,radius,n)
- radius=radius or Nav.SCAN_RADIUS
- local start=actor:getSquare(); local nodes,order,doors={},{},{}
- if not start then return nodes,order,doors end
+-- Cost-ordered search on walk/door/climb/stairs edges. Without opts.goal it is a Dijkstra flood fill
+-- (Nav.scan); with opts.goal it is A* that stops at the first tile within opts.stop of the goal and
+-- also reports the settled tile closest to it. opts.extra(x,y,z) adds cost per entered tile.
+local function search(start,n,opts)
+ local radius=opts.radius or Nav.SCAN_RADIUS
+ local goal,stop,extra=opts.goal,opts.stop or 0,opts.extra
+ local function h(x,y,z)
+  if not goal then return 0 end
+  return (math.abs(x-goal.x)+math.abs(y-goal.y))*Nav.HEURISTIC+math.abs(z-goal.z)*COST.stairs
+ end
+ local nodes,order,doors={},{},{}
  local root={x=start:getX(),y=start:getY(),z=start:getZ(),distance=0,steps=0,square=start}
+ root.rank=h(root.x,root.y,root.z)
  nodes[key(root.x,root.y,root.z)]=root
  local heap={root}; local closed={}
  local vegetation={}
+ local closest=root
  local function consider(node,x,y,z,sq,kind,cost)
   local nid=key(x,y,z)
   if closed[nid] or not kind then return end
-  if vegetation[nid]==nil then vegetation[nid]=Nav.vegetationCost(sq) end
+  if vegetation[nid]==nil then vegetation[nid]=Nav.vegetationCost(sq)+(extra and extra(x,y,z) or 0) end
   local total=node.distance+cost+vegetation[nid]
   local old=nodes[nid]
   if not old or total<old.distance then
-   nodes[nid]={x=x,y=y,z=z,square=sq,parent=node,distance=total,steps=node.steps+1,
+   nodes[nid]={x=x,y=y,z=z,square=sq,parent=node,distance=total,rank=total+h(x,y,z),steps=node.steps+1,
     climb=kind=='climb' or nil,door=kind=='door' or nil,stairs=kind=='stairs' or nil,
     hard=node.hard or kind~='walk' or nil}
    doors[nid]=kind=='door' and {node=node,x=x,y=y,z=z} or nil
    push(heap,nodes[nid])
   end
  end
- while #heap>0 and #order<Nav.MAX_NODES do
+ while #heap>0 and #order<(opts.maxNodes or Nav.MAX_NODES) do
   local node=pop(heap)
   local id=key(node.x,node.y,node.z)
   if not closed[id] and nodes[id]==node then
    closed[id]=true; order[#order+1]=node
+   if goal then
+    if node.z==goal.z and math.abs(node.x-goal.x)+math.abs(node.y-goal.y)<=stop then return nodes,order,doors,node,node end
+    if node.rank-node.distance<closest.rank-closest.distance then closest=node end
+   end
    for _,d in ipairs(directions) do
     local x,y=node.x+d[1],node.y+d[2]
     if math.abs(x-root.x)<=radius and math.abs(y-root.y)<=radius then
@@ -244,7 +261,36 @@ function Nav.scan(actor,radius,n)
    end
   end
  end
+ return nodes,order,doors,nil,closest
+end
+-- Cost-ordered flood fill around the actor. Returns nodes by key, nodes in cost order, door frontiers.
+function Nav.scan(actor,radius,n)
+ local start=actor:getSquare()
+ if not start then return {},{},{} end
+ local nodes,order,doors=search(start,n,{radius=radius})
  return nodes,order,doors
+end
+-- Long-range route (§2.11): A* towards a target beyond the local scan that detours around remembered
+-- danger zones. Plans the full route, or a partial one to the reachable tile closest to the target.
+function Nav.route(actor,n,target,id,opts)
+ opts=opts or {}
+ local start=actor:getSquare()
+ if not start then return nil end
+ local zones=Places.dangers(n,LootMemory.hour())
+ local reach=math.max(math.abs(target.x-start:getX()),math.abs(target.y-start:getY()))+8
+ local _,_,_,found,closest=search(start,n,{goal=target,stop=opts.stop or (opts.approach and 1 or 0),
+  radius=math.min(Nav.ROUTE_RADIUS,reach),maxNodes=Nav.ROUTE_NODES,
+  extra=#zones>0 and function(x,y,z) return Places.dangerCost(zones,x,y,z) end or nil})
+ local goal=found
+ if not goal and opts.nearest and closest then
+  local function gap(x,y) return math.abs(x-target.x)+math.abs(y-target.y) end
+  -- Only walk a partial route that gets meaningfully closer.
+  if gap(closest.x,closest.y)<=gap(start:getX(),start:getY())-3 then goal=closest end
+ end
+ if not goal or not goal.parent then return nil end
+ return Nav.plan(n,goal,id,nil,{purpose=opts.purpose,target={x=target.x,y=target.y,z=target.z},
+  approach=opts.approach,nearest=opts.nearest,repaths=opts.repaths,started=opts.started,
+  walkType=opts.walkType,route=true,stop=opts.stop,partial=found==nil})
 end
 -- Best reachable node from which a (usually non-walkable) container square can be touched.
 function Nav.approach(nodes,sq)
@@ -284,12 +330,19 @@ function Nav.plan(n,node,id,door,opts)
  n.navPlan={id=id,path=path,index=1,goal={x=node.x,y=node.y,z=node.z},door=door,
   origin=at and {x=at.x,y=at.y,z=at.z} or nil,purpose=opts.purpose,target=opts.target,
   approach=opts.approach,nearest=opts.nearest,radius=opts.radius,repaths=opts.repaths or 0,
-  walkType=opts.walkType,progress=t,started=opts.started or t,lastStep=t}
+  walkType=opts.walkType,progress=t,started=opts.started or t,lastStep=t,
+  route=opts.route,stop=opts.stop,partial=opts.partial}
  return n.navPlan
 end
 -- Plan to a tile, to a container approach tile, or (nearest=true) as close as possible to it.
 function Nav.planTo(actor,n,target,id,opts)
  opts=opts or {}
+ local start=actor:getSquare()
+ -- Targets beyond the local scan (or other floors far away) use the long-range A* route.
+ if opts.route or (start and (math.abs(target.x-start:getX())>Nav.SCAN_RADIUS
+     or math.abs(target.y-start:getY())>Nav.SCAN_RADIUS or math.abs(target.z-start:getZ())>Nav.MAX_FLOORS)) then
+  return Nav.route(actor,n,target,id,opts)
+ end
  local nodes,order=Nav.scan(actor,opts.radius,n)
  local goal
  if opts.approach then
@@ -317,7 +370,8 @@ function Nav.repath(actor,n)
  local target=plan.target or plan.goal
  local door=plan.door
  local fresh=Nav.planTo(actor,n,target,plan.id,{purpose=plan.purpose,approach=plan.approach,
-  nearest=plan.nearest,radius=plan.radius,repaths=(plan.repaths or 0)+1,started=plan.started,walkType=plan.walkType})
+  nearest=plan.nearest,radius=plan.radius,repaths=(plan.repaths or 0)+1,started=plan.started,walkType=plan.walkType,
+  route=plan.route,stop=plan.stop})
  if not fresh then n.navPlan=plan; return false end
  fresh.door=door
  n.status='Finding another way around'
@@ -397,7 +451,8 @@ function Nav.monitor(actor,n)
   plan.best=d; plan.progress=t
  end
  local idle=t-plan.progress
- if idle>Nav.STUCK_SECONDS*2 or t-plan.started>Nav.PLAN_SECONDS then Nav.fail(actor,n); return end
+ -- Long routes get time in proportion to their length.
+ if idle>Nav.STUCK_SECONDS*2 or t-plan.started>math.max(Nav.PLAN_SECONDS,#plan.path*2.5) then Nav.fail(actor,n); return end
  if idle>Nav.STUCK_SECONDS then Nav.stuck(actor,n) end
 end
 local function reroute(actor,n,from,point)
@@ -644,6 +699,7 @@ function Nav.explore(actor,n,opts)
  local nodes,order=Nav.scan(actor,Nav.SCAN_RADIUS,n)
  local root=order[1]
  local heading=n.navHeading
+ local zones=Places.dangers(n,hour)
  local best,bestID,bestScore
  for _,node in ipairs(order) do
   local id=key(node.x,node.y,node.z)
@@ -659,6 +715,7 @@ function Nav.explore(actor,n,opts)
     score=score+(stay and 10 or 4)
    end
    if node.door then score=score+5 end
+   if #zones>0 and Places.dangerCost(zones,node.x,node.y,node.z)>0 then score=score-30 end
    if heading and root then
     local dx,dy=node.x-root.x,node.y-root.y
     local length=math.sqrt(dx*dx+dy*dy)
@@ -675,6 +732,40 @@ function Nav.explore(actor,n,opts)
  if not best then n.status='No safe route nearby'; n.navRetryAt=now()+3; return {},false end
  Nav.plan(n,best,bestID,nil,{purpose=opts.purpose or 'wander'})
  return Nav.step(actor,n)
+end
+-- Walk to a far target leg by leg: each leg is an A* route (often partial); finishing a partial leg
+-- plans the next one from there. Returns tasks and 'moving' | 'arrived' | 'failed'.
+function Nav.travel(actor,n,target,id,opts)
+ opts=opts or {}
+ local sq=actor:getSquare()
+ if not sq then return {},'failed' end
+ local stop=opts.stop or 1
+ local function giveUp()
+  n.navBlocked=n.navBlocked or {}; n.navBlocked[id]=now()+Nav.BLOCK_SECONDS*3
+  n.navTravel=nil
+  return {},'failed'
+ end
+ if sq:getZ()==target.z and math.abs(sq:getX()-target.x)+math.abs(sq:getY()-target.y)<=stop then
+  if n.navPlan and n.navPlan.id==id then n.navPlan=nil end
+  n.navTravel=nil
+  return {},'arrived'
+ end
+ if n.navPlan and n.navPlan.id==id then
+  local steps,done=Nav.step(actor,n)
+  if not done then return steps,'moving' end
+ end
+ if Nav.blocked(n,id) then return {},'failed' end
+ local trip=n.navTravel
+ if not trip or trip.id~=id then trip={id=id,legs=0}; n.navTravel=trip end
+ local gap=math.abs(sq:getX()-target.x)+math.abs(sq:getY()-target.y)+math.abs(sq:getZ()-target.z)*4
+ -- A leg that brought us no closer, or too many legs: this target is out of reach for now.
+ if trip.legs>=Nav.TRAVEL_LEGS or (trip.gap and gap>=trip.gap-1) then return giveUp() end
+ trip.legs=trip.legs+1; trip.gap=gap
+ if not Nav.planTo(actor,n,target,id,{nearest=true,route=true,stop=stop,purpose=opts.purpose or 'travel',
+     walkType=opts.walkType}) then
+  return giveUp()
+ end
+ return Nav.step(actor,n),'moving'
 end
 -- When movement is stalled against a low fence, climb it instead of repathing forever.
 function Nav.tryClimbStuck(actor,n,towardX,towardY)

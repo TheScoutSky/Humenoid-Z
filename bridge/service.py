@@ -52,8 +52,19 @@ THINKING_ACTIVITIES = (
 )
 
 THINKING_SYSTEM = '''NPC survival planner. Pick ONE activity from thinking.options.
+thinking.close lists the NPC's own closest motives (id, utility); break that tie in character.
 JSON only: {"activity":"<option>","reason":"<max 40 chars>"}.
 Prefer safety, supplies, rest. Never Fighting/Conversation/Following. No dialogue. Be terse.'''
+
+# Must equal DayPlan.GOALS in mods/HumanNPC/42/media/lua/shared/HN/Behavior/DayPlan.lua.
+PLAN_GOALS = ('food', 'water', 'medicine', 'weapon', 'rest', 'explore', 'company')
+
+PLAN_SYSTEM = '''Day planner for one survivor in a zombie apocalypse.
+plan.candidates are today's possible goals with a short reason; mandatory ones are survival
+needs and stay first anyway. Order the goals the way this person would really tackle today,
+given form (good/okay/poor/bad), stock, traits and personality; leave out goals they would skip.
+JSON only: {"order":["<candidate id>",...],"thought":"<one short first-person sentence>"}.
+Use only candidate ids. thought under 100 characters, plain spoken English. No markdown.'''
 
 
 def obj(properties):
@@ -64,6 +75,10 @@ STR = {'type': 'string'}
 THINKING_SCHEMA = obj({
     'activity': {'type': 'string', 'enum': list(THINKING_ACTIVITIES)},
     'reason': {'type': 'string'},
+})
+PLAN_SCHEMA = obj({
+    'order': {'type': 'array', 'maxItems': 5, 'items': {'type': 'string', 'enum': list(PLAN_GOALS)}},
+    'thought': STR,
 })
 SCHEMA = obj({
     'dialogue': STR, 'replace': {'type': 'boolean'},
@@ -76,6 +91,7 @@ SCHEMA = obj({
         'priority': {'type': 'integer', 'minimum': 0, 'maximum': 3},
         'side_activity': {'type': 'string', 'enum': ['none', 'loot']},
         'depends_on': {'type': 'integer', 'minimum': 0, 'maximum': 5}})},
+    'plan_advice': obj({'goal': {'type': 'string', 'enum': list(PLAN_GOALS) + ['none']}, 'evidence': STR}),
 })
 
 SYSTEM = '''You interpret conversations with a human survivor in a single-player game.
@@ -148,7 +164,12 @@ The mood is not a diagnosis. Nearby facts are the only observed world facts; mem
 and conversation history are limited. lastAttack and lastThreat are verified recent events;
 if the player asks about either, acknowledge it directly and reflect the lost trust.
 Do not accept new orders or imply reconciliation during an active attack.
-No unseen events. Output no markdown or code.'''
+No unseen events. Output no markdown or code.
+context.mind (when present) is how you feel today (form), what you are doing and your plan
+for today. Mention it only when it fits naturally. If the player clearly advises what you
+should do first today (for example "find water first"), set plan_advice.goal to that goal and
+quote their exact words as evidence; when context.mind.takesAdvice is false, politely keep
+your own plan in the dialogue. Otherwise plan_advice={"goal":"none","evidence":""}.'''
 
 
 def strict_loads(text):
@@ -172,23 +193,27 @@ def integer(value, low, high):
     return type(value) is int and low <= value <= high
 
 
+# Compact modes (no dialogue): request body key -> list the body must carry.
+COMPACT_KEYS = {'thinking': 'options', 'plan': 'candidates'}
+
+
 def validate_request(r, now):
     if not isinstance(r, dict):
         raise ValueError('schema')
     mode = r.get('mode', 'dialogue')
-    if mode == 'thinking':
-        exact(r, ('version', 'request_id', 'created', 'npc_id', 'player_id', 'mode', 'thinking'))
+    if mode in COMPACT_KEYS:
+        exact(r, ('version', 'request_id', 'created', 'npc_id', 'player_id', 'mode', mode))
         if r['version'] != 1 or not isinstance(r['request_id'], str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', r['request_id']):
             raise ValueError('request id')
         if not isinstance(r['created'], (int, float)) or not 0 <= now - r['created'] <= 60:
             raise ValueError('expired')
         if not all(isinstance(r[k], str) and 1 <= len(r[k]) <= 100 for k in ('npc_id', 'player_id')):
             raise ValueError('identity')
-        thinking = r['thinking']
-        if not isinstance(thinking, dict) or not isinstance(thinking.get('options'), list):
-            raise ValueError('thinking')
-        if len(json.dumps(thinking, ensure_ascii=False)) > 2500:
-            raise ValueError('thinking')
+        body = r[mode]
+        if not isinstance(body, dict) or not isinstance(body.get(COMPACT_KEYS[mode]), list):
+            raise ValueError(mode)
+        if len(json.dumps(body, ensure_ascii=False)) > 2500:
+            raise ValueError(mode)
         return r
     required = ('version', 'request_id', 'created', 'npc_id', 'player_id', 'text', 'context', 'targets')
     if any(k not in r for k in required):
@@ -222,11 +247,30 @@ def validate_thinking_response(r, request):
     return {'activity': r['activity'], 'reason': r['reason'][:48]}
 
 
+def validate_plan_response(r, request):
+    exact(r, ('order', 'thought'))
+    ids = {c.get('id') for c in request['plan']['candidates'] if isinstance(c, dict) and isinstance(c.get('id'), str)}
+    order = r['order']
+    if not isinstance(order, list) or not 1 <= len(order) <= 5 or len(set(map(str, order))) != len(order) \
+            or not all(isinstance(g, str) and g in ids and g in PLAN_GOALS for g in order):
+        raise ValueError('order')
+    if not isinstance(r['thought'], str) or len(r['thought']) > 160:
+        raise ValueError('thought')
+    return {'order': order, 'thought': ' '.join(r['thought'].split())[:120]}
+
+
+def semantic_keys(r):
+    keys = set(SCHEMA['properties'])
+    if isinstance(r, dict) and 'plan_advice' not in r:
+        keys.discard('plan_advice')  # Older clients and fixtures stay valid.
+    return keys
+
+
 def validate_response(r, request):
     # Read compatibility for a running older bridge fixture; new model schema is semantic only.
     semantic = isinstance(r, dict) and 'emotion_events' in r
     if semantic:
-        exact(r, SCHEMA['properties'])
+        exact(r, semantic_keys(r))
     else:
         exact(r, ('dialogue', 'replace', 'emotions', 'relationship', 'tasks'))
     if not isinstance(r['dialogue'], str) or not 1 <= len(r['dialogue'].encode()) <= 280 or type(r['replace']) is not bool:
@@ -258,6 +302,12 @@ def validate_response(r, request):
     rel = r['relationship']
     if not integer(rel['delta'], -2, 2) or not isinstance(rel['evidence'], str) or (rel['delta'] and not evidence(rel['evidence'])):
         raise ValueError('relationship')
+    advice = r.get('plan_advice')
+    if advice is not None:
+        exact(advice, ('goal', 'evidence'))
+        if advice['goal'] not in PLAN_GOALS + ('none',) or not isinstance(advice['evidence'], str) \
+                or (advice['goal'] != 'none' and not evidence(advice['evidence'])):
+            raise ValueError('plan_advice')
     for i, task in enumerate(r['tasks']):
         keys = set(SCHEMA['properties']['tasks']['items']['properties'])
         if isinstance(task, dict) and 'side_activity' not in task:
@@ -283,7 +333,7 @@ def discard_unverified_social_changes(result, request):
     """Keep dialogue/tasks when the model invents evidence for optional score changes."""
     if not isinstance(result, dict) or 'emotion_events' not in result:
         return result
-    exact(result, SCHEMA['properties'])
+    exact(result, semantic_keys(result))
     if not isinstance(result['emotion_events'], list):
         return result
     text = request['text']
@@ -298,10 +348,15 @@ def discard_unverified_social_changes(result, request):
             and type(relationship['delta']) is int and relationship['delta'] != 0 \
             and not verified(relationship['evidence']):
         normalized['relationship'] = {'delta': 0, 'evidence': ''}
+    advice = result.get('plan_advice')
+    if isinstance(advice, dict) and set(advice) == {'goal', 'evidence'} and advice['goal'] != 'none' \
+            and not verified(advice['evidence']):
+        normalized['plan_advice'] = {'goal': 'none', 'evidence': ''}
     return normalized
 
 
-def parse_generation(data, request):
+def generation_json(data):
+    """The model's JSON answer from a Gemini envelope."""
     if not isinstance(data, dict):
         raise ValueError('envelope')
     candidates = data.get('candidates')
@@ -318,10 +373,13 @@ def parse_generation(data, request):
     parts = candidate.get('content', {}).get('parts', [])
     text = ''.join(p.get('text', '') for p in parts if not p.get('thought'))
     try:
-        result = strict_loads(text)
+        return strict_loads(text)
     except ValueError:
         raise ValueError('invalid_json') from None
-    validated = validate_response(discard_unverified_social_changes(result, request), request)
+
+
+def parse_generation(data, request):
+    validated = validate_response(discard_unverified_social_changes(generation_json(data), request), request)
     # Unchanged emotions need no proposal; also supports an already-running older mod.
     normalized = dict(validated)
     if 'emotions' in validated:
@@ -332,7 +390,14 @@ def parse_generation(data, request):
 RESPONSE_REASONS = frozenset(('schema', 'dialogue', 'arrays', 'emotion', 'emotion_evidence',
     'turn cap', 'relationship', 'task identity', 'cancel', 'target', 'envelope',
     'no_candidate', 'output_truncated', 'generation_stopped', 'invalid_json', 'response too large',
-    'activity', 'reason', 'thinking'))
+    'activity', 'reason', 'thinking', 'plan', 'order', 'thought', 'plan_advice'))
+
+
+# mode -> (system prompt, response schema, validator, max output tokens)
+COMPACT = {
+    'thinking': (THINKING_SYSTEM, THINKING_SCHEMA, validate_thinking_response, 96),
+    'plan': (PLAN_SYSTEM, PLAN_SCHEMA, validate_plan_response, 160),
+}
 
 
 class Bridge:
@@ -353,41 +418,20 @@ class Bridge:
         self.provider = GeminiProvider(self.model, self.key, config, SCHEMA, SYSTEM,
                                        parse_generation, strict_loads)
 
-    def _parse_thinking(self, data, request):
-        if not isinstance(data, dict):
-            raise ValueError('envelope')
-        candidates = data.get('candidates')
-        if not isinstance(candidates, list) or not candidates:
-            raise ValueError('no_candidate')
-        candidate = candidates[0]
-        if not isinstance(candidate, dict):
-            raise ValueError('envelope')
-        finish = candidate.get('finishReason')
-        if finish == 'MAX_TOKENS':
-            raise ValueError('output_truncated')
-        if finish and finish != 'STOP':
-            raise ValueError('generation_stopped')
-        parts = candidate.get('content', {}).get('parts', [])
-        text = ''.join(p.get('text', '') for p in parts if not p.get('thought'))
-        try:
-            result = strict_loads(text)
-        except ValueError:
-            raise ValueError('invalid_json') from None
-        return validate_thinking_response(result, request)
-
     def generate(self, request):
-        if request.get('mode') == 'thinking':
-            return self._generate_thinking(request)
+        mode = request.get('mode')
+        if mode in COMPACT:
+            return self._generate_compact(request, mode, *COMPACT[mode])
         return self.provider.generate(request)
 
-    def _generate_thinking(self, request):
-        body = {'systemInstruction': {'parts': [{'text': THINKING_SYSTEM}]},
+    def _generate_compact(self, request, mode, system, schema, validate, tokens):
+        body = {'systemInstruction': {'parts': [{'text': system}]},
                 'contents': [{'role': 'user', 'parts': [{'text': json.dumps({
-                    'thinking': request.get('thinking', {}),
+                    mode: request.get(mode, {}),
                 }, ensure_ascii=False)}]}],
                 'generationConfig': {'responseMimeType': 'application/json',
-                                     'responseJsonSchema': THINKING_SCHEMA,
-                                     'maxOutputTokens': 96, 'temperature': 0.2}}
+                                     'responseJsonSchema': schema,
+                                     'maxOutputTokens': tokens, 'temperature': 0.2}}
         http = urllib.request.Request(
             f'https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent',
             data=json.dumps(body).encode(),
@@ -400,7 +444,7 @@ class Bridge:
             raw = response.read(8193)
         if len(raw) > 8192:
             raise ValueError('response too large')
-        return self._parse_thinking(strict_loads(raw), request)
+        return validate(generation_json(strict_loads(raw)), request)
 
     def step(self, now=None):
         now = time.time() if now is None else now

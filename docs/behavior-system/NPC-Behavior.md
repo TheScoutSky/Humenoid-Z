@@ -517,6 +517,12 @@ Regeln:
 - Nach der Entscheidung wird die gewählte Activity als Main-Task gesetzt.
 - Scheitert der LLM-Aufruf, fällt der NPC auf Wandering zurück.
 
+Umsetzung (Rework): Das Gehirn (§2.10) entscheidet selbst. Thinking wird nur noch gefragt, wenn die beiden besten Absichten knapp beieinander liegen; `thinking.close` enthält die drei besten Absichten mit Nutzen. Die Wahl des LLM gibt der passenden Absicht eine Stunde lang einen Bonus, statt sie zu erzwingen.
+
+Tagesplan-Anfrage (`mode='plan'`): Einmal pro Tagesplan schickt der NPC seine Kandidaten (id, Grund, Pflicht), Tagesform, Budget, Vorrat, Kern-Traits und Persönlichkeit. Das LLM antwortet nur mit `{"order":[...],"thought":"..."}`. Bridge und Lua prüfen: nur bekannte Kandidaten, keine Duplikate. Pflichtziele bleiben vorne, das Budget wird lokal durchgesetzt, weggelassene Ziele fallen heute aus. Schlägt die Anfrage fehl, gilt der lokale Plan. Ist der Spieler in der Nähe und vertraut ihm der NPC, sagt er seinen Plan.
+
+Gespräch: `context.mind` enthält Tagesform, aktuelle Absicht, Gedanken, Tagesplan und ob der NPC einen Rat annehmen würde (`takesAdvice`). Gibt der Spieler einen Rat („Such erst Wasser“), antwortet das LLM mit `plan_advice` (Ziel und wörtliches Zitat). Ohne passendes Zitat wird der Rat verworfen; ob der NPC ihn befolgt, entscheiden Vertrauen, Anpassungsfähigkeit und Loyalität.
+
 ## 2.3 Sichtfeld
 
 Ein NPC hat ein dreieckförmiges Sichtfeld vor sich. Ebenfalls nimmt er Geräusche bis zu einem gewissen Radius wahr.
@@ -979,6 +985,83 @@ Priorität:
 Der NPC ignoriert leichte Bedürfnisse während einer wichtigen Task. Kritische Bedürfnisse können jede normale Task unterbrechen.
 
 Umsetzung (`Needs.urgent`): Blutung ≥ 70 → Healing, Durst ≥ 85 → Drinking, Schmerz/Verletzung ≥ 80 → Healing, Müdigkeit ≥ 92 → Sleeping, Hunger ≥ 90 → Eating, Erschöpfung ≥ 80 → Resting. Ohne passenden Vorrat wird daraus Looting (bzw. Resting bei Verletzung). Kritische Bedürfnisse unterbrechen selbst gewählte Tasks; Spieler-Aufträge behalten Vorrang. Die Legacy-Werte (`food`, `hydration`, `energy`, `endurance`) werden mitgelesen.
+
+Umsetzung (Rework): Das Gehirn (§2.10) gewichtet dieselben Bedürfnisse fortlaufend. Seine Absichten werden von `Needs.urgent` nicht überschrieben; `Needs.urgent` bleibt für Spieler-Aufträge und Thinking zuständig.
+
+## 2.10 Gehirn: Gewichtete Bedürfnisse, Tagesform und Tagesplan
+
+Ohne Spieler-Auftrag und ohne Gefahr entscheidet der NPC selbst, was er als Nächstes tut. Er wägt seine Bedürfnisse gegeneinander ab, statt einer festen Reihenfolge zu folgen.
+
+### 2.10.1 Absichten
+
+| Absicht | Activity | Typischer Auslöser |
+|---|---|---|
+| Nahrung beschaffen | Looting (Fokus Nahrung) | Hunger, kleiner Vorrat |
+| Wasser beschaffen | Looting (Fokus Wasser) | Durst, kleiner Vorrat |
+| Verbände beschaffen | Looting (Fokus Medizin) | Verletzung, keine Verbände |
+| Waffe beschaffen | Looting (Fokus Waffe) | unbewaffnet |
+| Ausruhen | Resting | Schmerz, Erschöpfung, schlechte Tagesform |
+| Schlafen | Sleeping | Nacht und Müdigkeit |
+| Erkunden | Wandering | nichts Dringendes |
+| Gesellschaft | Socializing | Einsamkeit, vertraute Person in der Nähe |
+| Durchatmen | Relaxing | Stress, Trauer |
+
+Jede Absicht bekommt einen Nutzen von 0 bis 1, die Absicht mit dem höchsten Nutzen gewinnt. Dringende Absichten (verhungern, verdursten, starke Blutung, starke Schmerzen, Einschlafen im Stehen) bekommen +1 und schlagen jede optionale Absicht.
+
+### 2.10.2 Tagesform
+
+Die Tagesform (0..1) fasst zusammen, wie es dem NPC geht. Verletzung, Schmerz, Müdigkeit, Erschöpfung, Trauer, Angst und Stress senken sie, Freude hebt sie leicht.
+
+- gut ≥ 0.75, okay ≥ 0.55, schlecht ≥ 0.35, sehr schlecht darunter
+- Optionale Absichten (Vorräte aufstocken, Erkunden, Gesellschaft) werden mit der Tagesform gewichtet: An einem schlechten Tag macht der NPC weniger.
+- Dringende Bedürfnisse ignorieren die Tagesform: „Mir geht's nicht gut, aber ich habe übelst Hunger, also gehe ich trotzdem los.“
+
+Beispiele:
+
+- Hunger und kein Essen → Nahrung beschaffen ist dringend und gewinnt.
+- Satt, aber Essen nur für einen halben Tag → Vorrat aufstocken, nicht dringend.
+- Schmerzen und traurig, aber genug Vorräte → heute ausruhen, wenig vornehmen.
+- Nacht und müde → schlafen.
+
+### 2.10.3 Tagesplan
+
+Jeden Morgen (ab 5 Uhr) nimmt sich der NPC Ziele für den Tag vor: Nahrung, Wasser, Verbände, Waffe, Ausruhen, Erkunden, Gesellschaft.
+
+- Die Tagesform bestimmt das Budget (gut 6, okay 4, schlecht 2, sehr schlecht 1 Punkt). Jedes Ziel kostet Punkte.
+- Überlebensziele (fast kein Essen oder Wasser, Verletzung ohne Verband) sind Pflicht und gelten trotz Budget.
+- Das erste offene Ziel ist der aktuelle Fokus und bekommt einen Bonus.
+- Ziele sind erledigt, wenn der Vorrat wieder reicht oder der NPC genug ausgeruht, erkundet oder geredet hat. Supply-Ziele scheitern nach drei Stunden erfolgloser Suche.
+- Verschlechtert sich die Tagesform stark oder kommt ein Pflichtziel dazu, plant der NPC neu (höchstens zweimal am Tag).
+- Ein Rat des Spielers im Gespräch rückt das Ziel direkt hinter die Pflichtziele, wenn der NPC dem Spieler genug vertraut.
+
+### 2.10.4 Stabilität
+
+- Die laufende Absicht bekommt zwei Stunden lang einen kleinen Bonus, damit der NPC nicht ständig wechselt.
+- Nach einer gescheiterten Suche sucht er eine Weile nicht weiter, außer bei dringendem Bedarf.
+- Bei kleinem Vorrat isst und trinkt er später (Rationieren), bei vollem Vorrat zu Essenszeiten.
+- Disziplinierte oder gierige NPCs wollen einen größeren Vorrat (2 bis 4 Tage).
+
+Umsetzung: `HN/Behavior/Brain.lua` (`condition`, `score`, `decide`, `eatThreshold`, `drinkThreshold`) und `HN/Behavior/DayPlan.lua` (Kandidaten, Budget, Fortschritt, LLM-Reihenfolge, Rat). `Real.decide` setzt die gewählte Absicht als selbst gewählte Main-Task (`issuer='self'`, `task.intention`). Spieler-Aufträge haben Vorrang, ein beendeter Auftrag gibt den Main-Slot frei. Eine dringende Absicht beim Folgen lässt den NPC nebenbei plündern (wie `side_activity="loot"`). Wichtige Gedanken spricht der NPC aus, wenn der Spieler in der Nähe ist. Das Debug-Panel zeigt Tagesform, Absicht und Tagesplan.
+
+## 2.11 Ortsgedächtnis und Wegfindung
+
+Der NPC merkt sich Orte, die er gesehen hat:
+
+- Vorräte, die er gerade nicht mitnehmen konnte (Nahrung, Wasser, Medizin, Waffe), 72 Stunden
+- Wasserquellen und Schlafplätze (Bett in einem geschlossenen Raum wird sein Zuhause), 240 Stunden
+- Gefahrenzonen (mittlere und große Zombie-Gruppen), 2 Stunden
+
+Findet er in der Nähe nichts, geht er zuerst zu einem passenden gemerkten Ort, bevor er planlos sucht. Ist dort nichts mehr, vergisst er den Ort. Zum Schlafen kehrt er nach Hause zurück.
+
+Wegfindung:
+
+- Nahe Ziele: Kostenflutung im Umkreis von 12 Feldern (wie bisher).
+- Weite Ziele (bis 48 Felder, über Etagen): A*-Suche.
+- Gefahrenzonen kosten extra. Routen und Erkunden machen einen Bogen darum.
+- Ist das Ziel nicht erreichbar, läuft der NPC bis zum nächsten erreichbaren Punkt (Teilroute), wenn ihn das mindestens 3 Felder näher bringt.
+- Lange Wege laufen in Etappen (höchstens 6). Bringt eine Etappe keinen Fortschritt, gibt er das Ziel für einige Minuten auf.
+
+Umsetzung: `HN/Behavior/Places.lua`, `Nav.route` und `Nav.travel` in `HN/Navigation.lua`. Orte kommen aus der Beutesuche, der Wassersuche, dem Rasten und aus den Gruppen-Beobachtungen der Runtime.
 
 # 3. Tile Simulation
 

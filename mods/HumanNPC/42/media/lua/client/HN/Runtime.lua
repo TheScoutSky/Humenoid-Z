@@ -167,7 +167,14 @@ function H.context(n,actor,text)
             relationship=n.relationships[pid] or 0,memories=H.memoryContext(n,hour(),pid),history=Core.copy(n.history),
             lastAttack=Core.copy(n.lastAttack),lastThreat=Core.copy(n.lastThreat),
             nearby={danger=n.danger or false,health=actor:getHealth(),task=n.status,
-                note='Container item targets are permitted by the speaker; ground targets are nearby observations; cargo is already carried.'}}}
+                note='Container item targets are permitted by the speaker; ground targets are nearby observations; cargo is already carried.'},
+            mind=H.mind(n,pid)}}
+end
+-- §2.10: today's form, intention and plan for the LLM; takesAdvice mirrors DayPlan.advise.
+function H.mind(n,pid)
+    local mind=Behavior.Brain.describe(n)
+    if mind then mind.takesAdvice=Behavior.DayPlan.willing(n,Core.getTrust(n,pid)) end
+    return mind
 end
 function H.revalidate(n,ctx,p)
     if not H.closeEnough(H.actors[n.id],player()) or H.playerID()~=ctx.player_id then return false,'Come closer so we can finish talking.' end
@@ -287,6 +294,32 @@ function H.sendThinking(n,actor)
     H.pending={id=rid,npc=n.id,start=seconds(),mode='thinking'}
     return true
 end
+-- §2.2.17: the LLM may reorder today's goals once per plan; survival goals and budget stay local.
+function H.sendPlanning(n,actor)
+    local plan=n.dayPlan
+    if H.pending or Config.ignoreMode or n.danger or n.interaction or not n.brain or type(plan)~='table'
+        or plan.source~='local' or plan.asked then return false end
+    local candidates={}
+    for _,g in ipairs(plan.goals) do
+        if g.status~='done' then candidates[#candidates+1]={id=g.id,why=g.why or '',mandatory=g.mandatory==true} end
+    end
+    if #candidates<2 then return false end
+    plan.asked=true
+    local t=n.traits or n.profile.traits or {}
+    H.sequence=(H.sequence or 0)+1
+    local rid=tostring(getTimestampMs())..'_plan_'..tostring(H.sequence)
+    local request={version=1,request_id=rid,created=getTimestamp(),npc_id=n.id,player_id=H.playerID(),mode='plan',
+        plan={candidates=candidates,form=plan.form,budget=plan.budget,hourOfDay=n.brain.hourOfDay,
+            stock=Core.copy(n.brain.stock),personality=type(n.personality)=='string' and n.personality:sub(1,300) or nil,
+            traits={courage=t.courage,discipline=t.discipline,risk=t.risk,sociability=t.sociability,greed=t.greed}}}
+    local ok=pcall(function()
+        local writer=assert(getFileWriter('HumanNPC_Request.json',true,false))
+        writer:write(Json.encode(request)); writer:close()
+    end)
+    if not ok then return false end
+    H.pending={id=rid,npc=n.id,start=seconds(),mode='plan',plan=plan}
+    return true
+end
 function H.initiate(n,interaction)
     if Config.ignoreMode or H.pending or n.danger or n.playerAggressor or n.hostilePlayer then return false end
     if seconds()<(H.nextInitiation or 0) then return false end
@@ -298,9 +331,13 @@ function H.converse(n,text)
     local actor=H.actors[n.id]
     if type(text)~='string' or #text<1 or #text>1000 then return H.notify('Please enter 1 to 1000 characters.') end
     if not H.closeEnough(actor,player()) then return H.notify('Stand near the survivor.') end
-    if H.pending and H.pending.interaction then
-        local speaker=H.data.npcs[H.pending.npc]
-        if speaker then speaker.interaction=nil end
+    -- NPC-initiated openings and background requests (thinking, day plan) yield to the player.
+    local pending=H.pending
+    if pending and (pending.interaction or pending.mode=='thinking' or pending.mode=='plan') then
+        local speaker=H.data.npcs[pending.npc]
+        if speaker and pending.interaction then speaker.interaction=nil end
+        if speaker and pending.mode=='thinking' then Behavior.Thinking.fail(speaker,hour(),'interrupted') end
+        if pending.plan then pending.plan.asked=nil end
         H.pending=nil
     end
     n.interaction=nil
@@ -340,13 +377,11 @@ local function poll()
     local pending=H.pending; if not pending then return end
     local n=H.data.npcs[pending.npc]
     if not n then H.pending=nil; return end
-    if pending.mode=='thinking' then
-        if n.dead or n.danger then
-            Behavior.Thinking.fail(n,hour(),'interrupted'); H.pending=nil; return
-        end
-        if seconds()-pending.start>math.min(Config.timeoutSeconds or 25,12) then
-            Behavior.Thinking.fail(n,hour(),'timeout'); H.pending=nil; return
-        end
+    if pending.mode=='thinking' or pending.mode=='plan' then
+        local thinking=pending.mode=='thinking'
+        local function fail(code) if thinking then Behavior.Thinking.fail(n,hour(),code) end end
+        if n.dead or n.danger then fail('interrupted'); H.pending=nil; return end
+        if seconds()-pending.start>math.min(Config.timeoutSeconds or 25,12) then fail('timeout'); H.pending=nil; return end
         local ok,response=pcall(function()
             local reader=getFileReader('HumanNPC_Response.json',false)
             if not reader then return nil end
@@ -356,10 +391,13 @@ local function poll()
         end)
         if not ok or type(response)~='table' or response.request_id~=pending.id or response.npc_id~=n.id then return end
         H.pending=nil
-        if response.status=='ok' and type(response.result)=='table' then
-            Behavior.Thinking.apply(n,response.result,hour())
-        else
-            Behavior.Thinking.fail(n,hour(),response.error_code or 'error')
+        if response.status~='ok' or type(response.result)~='table' then fail(response.error_code or 'error')
+        elseif thinking then Behavior.Thinking.apply(n,response.result,hour())
+        elseif n.dayPlan==pending.plan and Behavior.DayPlan.applyLLM(n,response.result,hour()) then
+            local actor=H.actors[n.id]
+            if actor and not Config.ignoreMode and dist(actor,player())<=8 and Core.getTrust(n,H.playerID())>=0 then
+                H.say(n,n.dayPlan.thought)
+            end
         end
         return
     end
@@ -429,6 +467,7 @@ local function poll()
     if p.replace or (#p.tasks==1 and p.tasks[1].type=='cancel') then H.cancel(n) end
     local firstTask=n.nextTask
     Core.apply(n,p,pending.ctx,hour())
+    if p.planAdvice then Behavior.DayPlan.advise(n,p.planAdvice,Core.getTrust(n,pending.ctx.player_id),hour()) end
     if H.isFollowLootRequest(pending.ctx.text) then H.enableFollowLoot(n,firstTask) end
     H.say(n,p.dialogue)
 end
@@ -487,7 +526,7 @@ function H.step(actor)
     local move,arrived
     if t.type=='follow' then
         local p=player()
-        if t.sideActivity=='loot' then
+        if t.sideActivity=='loot' or (n.brain and n.brain.override=='follow-loot') then
             local looting,lootTasks=H.followLootStep(actor,n,t)
             if looting then return lootTasks end
         end
@@ -916,6 +955,10 @@ local function updateNPC(id,actor,list)
                 id=tostring(closest),x=closest:getX(),y=closest:getY(),z=closest:getZ(),
             },enemyKind,h,{env=env,observer=observer,range=math.min(detectRange,sightRange)})
         end
+        local pack=Behavior.Perception.describeGroup(groupMembers,observer)
+        local bigPack=pack and (pack.tier=='medium' or pack.tier=='large')
+        -- §2.11: packs become danger zones that routes and exploring avoid for a while.
+        if bigPack then Behavior.Places.note(n,'danger',pack.x,pack.y,actor:getZ(),h,8+pack.count) end
         -- §2.8: tell nearby group members about packs, hostile people and own injuries.
         if n.groupID then
             local members={}
@@ -927,8 +970,7 @@ local function updateNPC(id,actor,list)
                 local aa,bb=H.actors[a.id],H.actors[b.id]
                 return aa and bb and dist(aa,bb) or 999
             end
-            local pack=Behavior.Perception.describeGroup(groupMembers,observer)
-            if pack and (pack.tier=='medium' or pack.tier=='large') then
+            if bigPack then
                 Behavior.Group.share(n,members,{kind='zombieGroup',x=pack.x,y=pack.y,z=actor:getZ(),
                     size=pack.count,tier=pack.tier},h,between)
             end
@@ -1034,7 +1076,8 @@ local function updateNPC(id,actor,list)
             end
         end
         if not n.danger and not Config.ignoreMode and not H.pending then
-            pcall(H.sendThinking,n,actor)
+            local ok,sent=pcall(H.sendPlanning,n,actor)
+            if not (ok and sent) then pcall(H.sendThinking,n,actor) end
         end
         Nav.track(actor,n)
         Nav.monitor(actor,n)
@@ -1061,7 +1104,7 @@ local function updateNPC(id,actor,list)
             if not n.playerAggressor and not n.hostilePlayer then Adapter.restoreHumanNPC(actor) end
         end
         local t=Core.next(n)
-        if t and t.type=='follow' and t.sideActivity=='loot' and n.followLootTarget
+        if t and t.type=='follow' and n.followLootTarget
             and dist(actor,player())>6 then
             n.followLootTarget=nil
             n.lastFollowLootScan=nil

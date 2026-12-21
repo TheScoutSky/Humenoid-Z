@@ -261,7 +261,14 @@ function M.validate(n, r, ctx)
     local semanticProposal=type(r)=='table' and r.emotion_events~=nil
     local keys=semanticProposal and {dialogue=true,emotion_events=true,relationship=true,tasks=true,replace=true}
         or {dialogue=true,emotions=true,relationship=true,tasks=true,replace=true}
+    if semanticProposal and r.plan_advice~=nil then keys.plan_advice=true end
     if not shape(r,keys) then return nil,'Invalid response schema.' end
+    -- Optional advice for today's plan (§2.10.3); unknown goals or unquoted advice are ignored.
+    local advice=r.plan_advice
+    if advice~=nil and (not shape(advice,{goal=true,evidence=true}) or type(advice.goal)~='string'
+        or type(advice.evidence)~='string') then return nil,'Invalid plan advice.' end
+    local planAdvice=advice and advice.goal~='none' and require('HN/Behavior/DayPlan').INTENTION[advice.goal]
+        and evidence(ctx.text,advice.evidence) and advice.goal or nil
     if type(r.dialogue)~='string' or #r.dialogue<1 or #r.dialogue>(C.maxDialogueChars or 180) or type(r.replace)~='boolean' then return nil,'Invalid dialogue.' end
     if not array(semanticProposal and r.emotion_events or r.emotions,semanticProposal and 3 or 5)
         or not array(r.tasks,C.maxTasksPerTurn) then return nil,'Invalid proposal arrays.' end
@@ -305,7 +312,7 @@ function M.validate(n, r, ctx)
     end
     if #tasks+(r.replace and 0 or #n.queue)>C.maxQueue then return nil,'My task queue is full.' end
     return {dialogue=r.dialogue,deltas=deltas,semanticEvents=semanticEvents,
-        relationship=rel.delta,tasks=tasks,replace=r.replace}
+        relationship=rel.delta,tasks=tasks,replace=r.replace,planAdvice=planAdvice}
 end
 function M.apply(n,p,ctx,hour)
     local normalized=ctx.text:lower():gsub('%s+',' '):match('^%s*(.-)%s*$')

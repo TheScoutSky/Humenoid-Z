@@ -107,7 +107,9 @@ function States.evaluate(n,observation,hour)
   local urgent,priority=Needs.urgent(n,observation.have)
   local playerTask=b.mainTask and b.mainTask.issuer~='self' and b.mainTask.issuer~='hint'
    and b.mainTask.issuer~='thinking'
-  if urgent and priority>=2 and act~=urgent and not playerTask and Activities.allowed(b.state,urgent) then
+  -- Brain tasks already weigh the same needs (Brain.score); only older self tasks are overridden.
+  local brainTask=b.mainTask and b.mainTask.intention~=nil
+  if urgent and priority>=2 and act~=urgent and not playerTask and not brainTask and Activities.allowed(b.state,urgent) then
    act=urgent
   end
  end

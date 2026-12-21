@@ -101,6 +101,15 @@ function Panel:prerender()
         self:drawText('Moral '..n.moral..'/100 | Trust '..Core.getTrust(n,pid)..' | Relationship '..(n.relationships[pid] or 0),16,y,1,0.8,0.3,1,UIFont.Small); y=y+22
         self:drawText('Long-term: wellbeing '..n.longTerm.wellbeing..' | Grief '..n.longTerm.grief..' | Hunger '..math.floor(n.needs.food)..'/100',16,y,1,0.8,0.3,1,UIFont.Small); y=y+22
         self:drawText('Hydration '..math.floor(n.needs.hydration)..' | Energy '..math.floor(n.needs.energy)..' | Group '..tostring(n.groupID or 'none'),16,y,0.8,0.9,1,1,UIFont.Small); y=y+22
+        local brain=n.brain
+        if brain and brain.intention then
+            local goals={}
+            for _,g in ipairs(n.dayPlan and n.dayPlan.goals or {}) do
+                goals[#goals+1]=g.id..(g.status=='done' and '+' or g.status=='pending' and '' or '-')
+            end
+            self:drawText(short('Mind: '..tostring(brain.formLabel)..' | '..brain.intention.id..(brain.intention.urgent and '!' or '')
+                ..' | Plan: '..table.concat(goals,' '),100),16,y,0.6,1,0.6,1,UIFont.Small); y=y+22
+        end
         if self.profileView then
             self:drawText('Appearance: '..tostring(n.appearance.gender or '?')..' | Skin '..tostring(n.appearance.skinTone or '?')
                 ..' | Hair '..tostring(n.appearance.hairColor or '?')..' / '..tostring(n.appearance.hairStyle or '?'),

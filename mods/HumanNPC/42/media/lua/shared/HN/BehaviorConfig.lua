@@ -4,7 +4,7 @@ C.behavior={
  states={'Idle','Careful','Danger','Fleeing'},
  activities={'Wandering','Looting','Fighting','Conversation','Guarding','Resting','Hiding',
   'Traveling','Following','Waiting','Eating','Drinking','Healing','Sleeping','Investigating',
-  'Patrolling','Trading','Thinking'},
+  'Patrolling','Trading','Thinking','Socializing','Relaxing'},
  carefulZombieRange=20,
  carefulClearSeconds=45,
  fleeClearSeconds=30,

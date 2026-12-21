@@ -287,6 +287,8 @@ function Life.attach(H,Core)
   local h=hour(); local inv=actor:getInventory(); local items=inv:getItems()
   if h-(n.lastSelfCare or -100)<0.25 then return false end
   local Needs=require 'HN/Behavior/Needs'
+  -- The brain rations a small stock and keeps regular meal times when well supplied.
+  local Brain=require 'HN/Behavior/Brain'
   local bandage,water,food,foodScore
   for i=0,items:size()-1 do
    local item=items:get(i); local kind=H.supplyKind(item)
@@ -304,7 +306,7 @@ function Life.attach(H,Core)
    markActivity(n,'Healing')
    H.say(n,'I used a clean bandage.'); return true
   end
-  if water and n.needs.hydration<=50 then
+  if water and n.needs.hydration<=Brain.drinkThreshold(n) then
    local fluid=drinkable(water)
    local used=math.min(0.25,fluid:getAmount())
    fluid:adjustAmount(fluid:getAmount()-used)
@@ -313,7 +315,7 @@ function Life.attach(H,Core)
    markActivity(n,'Drinking')
    H.say(n,'I drank some water.'); return true
   end
-  if food and n.needs.food>=50 then
+  if food and n.needs.food>=Brain.eatThreshold(n) then
    inv:Remove(food); n.needs.food=math.max(0,n.needs.food-math.max(10,-food:getHungerChange()*100))
    Adapter.syncInventory(actor)
    n.lastSelfCare=h
@@ -324,7 +326,7 @@ function Life.attach(H,Core)
  end
  function H.autonomyStep(actor,n)
   if H.ignoreMode() then n.interaction=nil; return {} end
-  if H.pending and H.pending.npc==n.id then return {} end
+  if H.pending and H.pending.npc==n.id and H.pending.mode=='dialogue' then return {} end
   if n.interaction then
    local interaction=n.interaction
    local move,arrived=H.moveTo(actor,n,interaction,player():getX(),player():getY(),player():getZ(),2.5)

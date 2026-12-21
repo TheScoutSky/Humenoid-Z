@@ -21,7 +21,13 @@ class NavigationTests(unittest.TestCase):
                 function sq:getObjects() return list(self.objects) end
                 function sq:isBlockedTo(other) return walls[edgeKey(self,other)]==true end
                 function sq:getRoom() return nil end
-                function sq:getDoor(north) return north and self.northDoor or self.westDoor end
+                -- B42 API: the door on the shared edge (doors sit on a square's north or west edge).
+                function sq:getDoorTo(other)
+                    if other:getX()>self:getX() then return other.westDoor end
+                    if other:getX()<self:getX() then return self.westDoor end
+                    if other:getY()>self:getY() then return other.northDoor end
+                    return self.northDoor
+                end
                 grid[cellKey(x,y)]=sq
             end end
             function getCell() return {getGridSquare=function(_,x,y,z) return grid[cellKey(x,y)] end} end
@@ -303,7 +309,7 @@ class NavigationTests(unittest.TestCase):
                 function sq:getObjects() return list(self.objects) end
                 function sq:isBlockedTo(other) return walls[edgeKey(self,other)]==true end
                 function sq:isWindowTo() return false end
-                function sq:getDoor() return nil end
+                function sq:getDoorTo() return nil end
                 function sq:has(kind) return self.stair==kind end
                 -- House interior: x in -3..3, y in -3..3 on both floors.
                 local inside=math.abs(x)<=3 and math.abs(y)<=3

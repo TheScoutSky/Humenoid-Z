@@ -269,7 +269,7 @@ class BehaviorTests(unittest.TestCase):
                 function sq:getObjects() return list(self.objects) end
                 function sq:isBlockedTo(other) return walls[edgeKey(self,other)]==true end
                 function sq:isWindowTo() return false end
-                function sq:getDoor() return nil end
+                function sq:getDoorTo() return nil end
                 grid[cellKey(x,y)]=sq
             end end
             function getCell() return {getGridSquare=function(_,x,y,z) return grid[cellKey(x,y)] end} end
