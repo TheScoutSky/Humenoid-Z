@@ -87,10 +87,9 @@ local function edgeOwner(a,b)
  if b:getY()>a:getY() then return b,true end
  return a,true
 end
+-- B42 removed getDoor(boolean north); the square finds the door on the shared edge itself.
 local function doorBetween(a,b)
- local owner,north=edgeOwner(a,b)
- if not owner.getDoor then return nil end
- return try(function() return owner:getDoor(north) end)
+ return try(function() return a:getDoorTo(b) end)
 end
 Nav.doorBetween=doorBetween
 local function canOpen(door)
@@ -123,13 +122,12 @@ end
 function Nav.fenceBetween(a,b)
  if not a or not b then return nil end
  if try(function() return a:isWindowTo(b) end) then return nil end
+ -- Edge lookups by neighbour (B42 has no getHoppableThumpable(boolean north) any more).
+ local object=try(function() return a:getHoppableThumpableTo(b) end)
+ if isLowFence(object) then return object end
+ object=try(function() return a:getHoppableTo(b) end)
+ if isLowFence(object) then return object end
  local owner,north=edgeOwner(a,b)
- for _,getter in ipairs({'getHoppableThumpable','getHoppable'}) do
-  if owner[getter] then
-   local object=try(function() return owner[getter](owner,north) end)
-   if isLowFence(object) then return object end
-  end
- end
  local objects=owner.getObjects and try(function() return owner:getObjects() end)
  if objects and objects.size then
   for i=0,objects:size()-1 do

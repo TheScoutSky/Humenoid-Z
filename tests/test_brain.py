@@ -132,7 +132,7 @@ class RouteTests(unittest.TestCase):
                     function sq:getObjects() return list(self.objects) end
                     function sq:isBlockedTo(other) return walls[edgeKey(self,other)]==true end
                     function sq:getRoom() return nil end
-                    function sq:getDoor(north) return nil end
+                    function sq:getDoorTo() return nil end
                     grid[cellKey(x,y)]=sq
                 end
             end end
